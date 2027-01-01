@@ -19,59 +19,107 @@ jobs:
           from urllib.parse import urlencode
           import xml.etree.ElementTree as ET
           from datetime import datetime, timezone, timedelta
-
+          from email.utils import parsedate_to_datetime
+ 
           def tai(url):
               req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
               return urllib.request.urlopen(req, timeout=30).read()
-
+ 
           def google(t):
               q = urlencode({"client": "gtx", "sl": "en", "tl": "vi", "dt": "t", "q": t})
               data = json.loads(tai("https://translate.googleapis.com/translate_a/single?" + q))
               return "".join(p[0] for p in data[0])
-
+ 
           def mymemory(t):
-              q = urlencode({"q": t, "langpair": "en|vi"})
+              q = urlencode({"q": t[:490], "langpair": "en|vi"})
               data = json.loads(tai("https://api.mymemory.translated.net/get?" + q))
               if str(data["responseStatus"]) != "200":
                   raise ValueError(data.get("responseDetails"))
               return data["responseData"]["translatedText"]
-
-          dem = {"ok": 0, "loi": 0}
+ 
+          nho, loi = {}, []
           def vi(t):
+              if not t or t in nho:
+                  return nho.get(t, "")
               for ham in (google, mymemory):
                   try:
-                      kq = html.unescape(ham(t))
-                      dem["ok"] += 1
-                      time.sleep(0.5)
-                      return kq
+                      nho[t] = html.unescape(ham(t))
+                      time.sleep(0.3)
+                      return nho[t]
                   except Exception as e:
                       print(ham.__name__, "loi:", e)
-              dem["loi"] += 1
+              loi.append(t)
               return t
-
-          muc = {"Nổi bật": "HomePage", "Thế giới": "World",
-                 "Kinh doanh": "Business", "Công nghệ": "Technology"}
+ 
+          def doc(feed):
+              if "/" in feed:
+                  url = f"https://www.nytimes.com/svc/collections/v1/publish/https://www.nytimes.com/section/{feed}/rss.xml"
+              else:
+                  url = f"https://rss.nytimes.com/services/xml/rss/nyt/{feed}.xml"
+              try:
+                  return ET.fromstring(tai(url)).findall("./channel/item")
+              except Exception as e:
+                  print("Khong lay duoc", feed, e)
+                  return []
+ 
+          def ngay(item):
+              try:
+                  return parsedate_to_datetime(item.findtext("pubDate")).timestamp()
+              except Exception:
+                  return 0
+ 
+          the_gioi = [("Thế giới", "World"), ("Châu Phi", "Africa"), ("Châu Mỹ", "Americas"),
+              ("Châu Á", "AsiaPacific"), ("Úc", "world/australia"), ("Canada", "world/canada"),
+              ("Châu Âu", "Europe"), ("Trung Đông", "MiddleEast"), ("Khoa học", "Science"),
+              ("Khí hậu", "Climate"), ("Thời tiết", "weather/"), ("Sức khỏe", "Health"),
+              ("Cáo phó", "Obituaries")]
+          nuoc_my = [("Tin nước Mỹ", "US"), ("Chính trị", "Politics"), ("New York", "NYRegion"),
+              ("California", "us/california"), ("Giáo dục", "Education"), ("Thể thao", "Sports"),
+              ("Kinh doanh", "Business"), ("Công nghệ", "Technology"), ("The Upshot", "Upshot"),
+              ("Tạp chí", "Magazine")]
+ 
+          tong = {i.findtext("link"): i for f in ("US", "Politics") for i in doc(f)}
+          tong = sorted(tong.values(), key=ngay, reverse=True)[:12]
+          nhom = [("Tổng hợp", [("Tổng hợp nước Mỹ", tong)]),
+                  ("Thế giới", [(t, doc(f)[:6]) for t, f in the_gioi]),
+                  ("Nước Mỹ", [(t, doc(f)[:6]) for t, f in nuoc_my])]
+ 
+          nav, than, so = [], [], 0
+          for ten_nhom, muc in nhom:
+              nav.append(f"<p><b>{ten_nhom}:</b> ")
+              than.append(f"<h2>{ten_nhom}</h2>")
+              for ten, items in muc:
+                  if not items:
+                      continue
+                  so += 1
+                  nav.append(f'<a href="#m{so}">{ten}</a> ')
+                  than.append(f'<h3 id="m{so}">{ten}</h3>')
+                  for i in items:
+                      link = html.escape(i.findtext("link", ""))
+                      td = " ".join((i.findtext("title") or "").split())
+                      tt = " ".join((i.findtext("description") or "").split())
+                      dau, _, sau = vi(f"{td}\n{tt}".strip()).partition("\n")
+                      than.append(f'<article><a href="{link}">{html.escape(dau)}</a>'
+                                  f'<p>{html.escape(sau)}</p></article>')
+                  than.append('<a href="#top">Lên đầu trang</a>')
+ 
           now = datetime.now(timezone(timedelta(hours=7)))
-          out = ['<!doctype html><html lang="vi"><meta charset="utf-8">'
-                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                 '<meta name="robots" content="noindex"><title>Tin NYT</title>'
-                 '<style>:root{color-scheme:light dark}body{max-width:36rem;margin:auto;'
-                 'padding:1rem;font:18px/1.5 Georgia,serif}li{margin:0 0 1rem}</style>',
-                 f'<h1>Tin NYT</h1><p>Cập nhật {now:%H:%M %d/%m/%Y}</p>']
-          for ten, feed in muc.items():
-              root = ET.fromstring(tai(f"https://rss.nytimes.com/services/xml/rss/nyt/{feed}.xml"))
-              out.append(f"<h2>{ten}</h2><ul>")
-              for item in root.findall("./channel/item")[:15]:
-                  link = html.escape(item.findtext("link", ""))
-                  title = html.escape(vi(item.findtext("title", "")))
-                  out.append(f'<li><a href="{link}">{title}</a></li>')
-              out.append("</ul>")
-          print("Dich duoc:", dem["ok"], "- loi:", dem["loi"])
+          dau_trang = ('<!doctype html><html lang="vi"><meta charset="utf-8">'
+              '<meta name="viewport" content="width=device-width,initial-scale=1">'
+              '<meta name="robots" content="noindex"><title>Tin NYT</title>'
+              '<style>:root{color-scheme:light dark}body{max-width:36rem;margin:auto;'
+              'padding:1rem;font:18px/1.5 Georgia,serif}nav a{display:inline-block;margin:0 .6rem .4rem 0}'
+              'h2{border-bottom:3px solid;margin-top:3rem}article{margin:0 0 1.5rem}'
+              'article a{font-weight:bold}article p{margin:.25rem 0;opacity:.75}</style>'
+              f'<h1 id="top">Tin NYT</h1><p>Cập nhật {now:%H:%M %d/%m/%Y}</p>')
           os.makedirs("site", exist_ok=True)
-          open("site/index.html", "w", encoding="utf-8").write("\n".join(out))
+          with open("site/index.html", "w", encoding="utf-8") as f:
+              f.write(dau_trang + "<nav>" + "".join(nav) + "</nav>" + "".join(than))
+          print("So muc:", so, "- tin chua dich:", len(loi))
           EOF
           python3 build.py
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
       - uses: actions/deploy-pages@v4
+ 

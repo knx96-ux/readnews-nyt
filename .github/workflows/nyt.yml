@@ -104,6 +104,10 @@ jobs:
                   (None, B + "alles.xml")]),
           ]
 
+          QUOC_TE = r"world|global|international|china|russia|ukrain|iran|israel|europe|trade|tariff|\bfed\b|\boil\b|\bwelt|global|russland|europa|\busa\b|handel|zoll"
+          def uu_tien(x):
+              return (bool(re.search(QUOC_TE, (x["td"] + " " + x["tt"]).lower())), x["ngay"])
+
           nav, than = [], []
           for ma, ten, sl, nguon in BAO:
               muc, da_co = {}, set()
@@ -129,33 +133,77 @@ jobs:
               if not muc:
                   than.append("<p>Chưa lấy được tin từ báo này.</p>")
               for loai in THU_TU:
-                  ds = sorted(muc.get(loai, []), key=lambda x: x["ngay"], reverse=True)[:6]
+                  ds = sorted(muc.get(loai, []), key=uu_tien, reverse=True)[:5]
+                  ds.sort(key=lambda x: x["ngay"], reverse=True)
                   if not ds:
                       continue
-                  than.append(f"<h3>{loai}</h3>")
+                  than.append(f'<h3 data-l="{loai}">{loai}</h3>')
                   for x in ds:
                       gio = x["ngay"].astimezone(VN).strftime("%H:%M %d/%m")
-                      than.append(f'<article><small>{gio}</small>'
+                      than.append(f'<article data-l="{loai}"><small>{gio}</small>'
                                   f'<a href="{html.escape(x["link"])}" lang="{sl}">{html.escape(x["td"])}</a>'
                                   f'<p>{html.escape(vi(x["tt"], sl))}</p></article>')
               than.append('<a href="#top">Lên đầu trang</a>')
+
+          JS = r'''<script>
+          const vn = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Ho_Chi_Minh"}));
+          const con = new Date(vn.getFullYear(), vn.getMonth() + 1, 0).getDate() - vn.getDate();
+          document.getElementById("ngay").textContent =
+            vn.toLocaleDateString("vi-VN", {weekday: "long", day: "numeric", month: "long", year: "numeric"})
+            + " · còn " + con + " ngày";
+          const tt = document.getElementById("tt");
+          fetch("https://api.open-meteo.com/v1/forecast?latitude=21.03&longitude=105.85&current=temperature_2m,weather_code&timezone=Asia%2FBangkok")
+            .then(r => r.json()).then(d => {
+              const m = d.current.weather_code;
+              const troi = m === 0 ? "trời quang" : m <= 3 ? "có mây" : m <= 48 ? "sương mù" : m <= 67 ? "có mưa" : m <= 77 ? "có tuyết" : m <= 82 ? "mưa rào" : "dông";
+              tt.textContent = "Hà Nội: " + Math.round(d.current.temperature_2m) + "°C, " + troi;
+            }).catch(() => tt.textContent = "Chưa tải được thời tiết Hà Nội");
+          const q = document.getElementById("q"), nut = [...document.querySelectorAll("#cd button")];
+          let chon = "";
+          function loc() {
+            const tu = q.value.trim().toLocaleLowerCase();
+            document.querySelectorAll("article").forEach(a => {
+              a.hidden = (chon && a.dataset.l !== chon) || !a.querySelector("a").textContent.toLocaleLowerCase().includes(tu);
+            });
+            document.querySelectorAll("h3").forEach(h => {
+              let e = h.nextElementSibling, co = false;
+              while (e && e.tagName === "ARTICLE") { if (!e.hidden) co = true; e = e.nextElementSibling; }
+              h.hidden = !co;
+            });
+            const g = document.getElementById("gg"), w = q.value.trim();
+            g.textContent = w ? "Tìm “" + w + "” trên Google" : "Tìm trên Google";
+            g.href = w ? "https://www.google.com/search?q=" + encodeURIComponent(w) : "https://www.google.com/";
+          }
+          nut.forEach(b => b.onclick = () => {
+            chon = chon === b.textContent ? "" : b.textContent;
+            nut.forEach(x => x.setAttribute("aria-pressed", x.textContent === chon));
+            loc();
+          });
+          q.oninput = loc;
+          </script>'''
 
           now = datetime.now(VN)
           dau = ('<!doctype html><html lang="vi"><meta charset="utf-8">'
               '<meta name="viewport" content="width=device-width,initial-scale=1">'
               '<meta name="robots" content="noindex"><title>Điểm tin</title>'
               '<style>:root{color-scheme:light dark}body{max-width:36rem;margin:auto;padding:1rem;'
-              'font:17px/1.45 system-ui,sans-serif}nav a{display:inline-block;margin:0 .4rem .4rem 0;'
+              'font:18px/1.45 "Times New Roman",Times,serif}button,input{font:inherit;padding:.35rem .7rem}'
+              '#cd button{margin:0 .3rem .3rem 0}#cd button[aria-pressed=true]{background:#0c447c;color:#fff}'
+              '#q{width:100%;box-sizing:border-box}#gg{display:block;text-align:center;border:1px solid;border-radius:8px;padding:.7rem;margin-top:1.5rem}[hidden]{display:none!important}nav a{display:inline-block;margin:0 .4rem .4rem 0;'
               'padding:.4rem .8rem;border-radius:8px;text-decoration:none}.nyt{background:#efefef;color:#222}'
               '.wsj{background:#e6f1fb;color:#0c447c}.bild{background:#fcebeb;color:#791f1f}'
               'h2{padding:.5rem .8rem;border-radius:8px;font-size:1.2rem;margin-top:2rem}'
               'article{border:1px solid #8886;border-radius:10px;padding:.8rem;margin:.6rem 0}'
               'article a{display:block;font-weight:600}article p{margin:.4rem 0 0;opacity:.75}'
               'small{opacity:.65}</style>'
-              f'<h1 id="top">Điểm tin</h1><p>Cập nhật {now:%H:%M %d/%m/%Y} · mỗi 6 tiếng</p>')
+              '<h1 id="top">Điểm tin</h1><p id="ngay"></p><p id="tt">Đang tải thời tiết Hà Nội…</p>'
+              f'<p>Cập nhật {now:%H:%M %d/%m/%Y} · mỗi 6 tiếng</p>')
           os.makedirs("site", exist_ok=True)
           with open("site/index.html", "w", encoding="utf-8") as f:
-              f.write(dau + "<nav>" + "".join(nav) + "</nav>" + "".join(than))
+              cac = "".join(f'<button type="button" aria-pressed="false">{t}</button>' for t in THU_TU)
+              o_tim = '<div id="cd">' + cac + '</div><p><input id="q" type="search" placeholder="Tìm trong tiêu đề" aria-label="Tìm trong tiêu đề"></p>'
+              f.write(dau + "<nav>" + "".join(nav) + "</nav>" + o_tim + "".join(than)
+                      + '<a id="gg" href="https://www.google.com/">Tìm trên Google</a>' + JS)
           EOF
           python3 build.py
       - uses: actions/upload-pages-artifact@v3

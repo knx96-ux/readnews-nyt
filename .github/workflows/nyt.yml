@@ -1,7 +1,7 @@
 name: Tin NYT hang ngay
 on:
   schedule:
-    - cron: "0 23 * * *"
+    - cron: "0 5,11,17,23 * * *"   # 12h, 18h, 0h, 6h gio Viet Nam
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,111 +15,150 @@ jobs:
       - name: Tao trang
         run: |
           cat > build.py <<'EOF'
-          import html, json, os, time, urllib.request
+          import html, json, os, re, time, urllib.request
           from urllib.parse import urlencode
           import xml.etree.ElementTree as ET
           from datetime import datetime, timezone, timedelta
           from email.utils import parsedate_to_datetime
- 
+
+          VN = timezone(timedelta(hours=7))
+
           def tai(url):
               req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
               return urllib.request.urlopen(req, timeout=30).read()
- 
-          def google(t):
-              q = urlencode({"client": "gtx", "sl": "en", "tl": "vi", "dt": "t", "q": t})
+
+          def google(t, sl):
+              q = urlencode({"client": "gtx", "sl": sl, "tl": "vi", "dt": "t", "q": t})
               data = json.loads(tai("https://translate.googleapis.com/translate_a/single?" + q))
               return "".join(p[0] for p in data[0])
- 
-          def mymemory(t):
-              q = urlencode({"q": t[:490], "langpair": "en|vi"})
+
+          def mymemory(t, sl):
+              q = urlencode({"q": t[:490], "langpair": sl + "|vi"})
               data = json.loads(tai("https://api.mymemory.translated.net/get?" + q))
               if str(data["responseStatus"]) != "200":
                   raise ValueError(data.get("responseDetails"))
               return data["responseData"]["translatedText"]
- 
-          nho, loi = {}, []
-          def vi(t):
-              if not t or t in nho:
-                  return nho.get(t, "")
+
+          def sach(t):
+              t = re.sub(r"<[^>]+>", " ", html.unescape(t or ""))
+              return " ".join(t.split())
+
+          def vi(t, sl):
+              if not t:
+                  return ""
               for ham in (google, mymemory):
                   try:
-                      nho[t] = html.unescape(ham(t))
+                      kq = html.unescape(ham(t, sl))
                       time.sleep(0.3)
-                      return nho[t]
+                      return kq
                   except Exception as e:
                       print(ham.__name__, "loi:", e)
-              loi.append(t)
               return t
- 
-          def doc(feed):
-              if "/" in feed:
-                  url = f"https://www.nytimes.com/svc/collections/v1/publish/https://www.nytimes.com/section/{feed}/rss.xml"
-              else:
-                  url = f"https://rss.nytimes.com/services/xml/rss/nyt/{feed}.xml"
+
+          def doc(url):
               try:
-                  return ET.fromstring(tai(url)).findall("./channel/item")
+                  goc = ET.fromstring(tai(url))
               except Exception as e:
-                  print("Khong lay duoc", feed, e)
+                  print("Khong lay duoc", url, e)
                   return []
- 
-          def ngay(item):
-              try:
-                  return parsedate_to_datetime(item.findtext("pubDate")).timestamp()
-              except Exception:
-                  return 0
- 
-          the_gioi = [("Thế giới", "World"), ("Châu Phi", "Africa"), ("Châu Mỹ", "Americas"),
-              ("Châu Á", "AsiaPacific"), ("Úc", "world/australia"), ("Canada", "world/canada"),
-              ("Châu Âu", "Europe"), ("Trung Đông", "MiddleEast"), ("Khoa học", "Science"),
-              ("Khí hậu", "Climate"), ("Thời tiết", "weather/"), ("Sức khỏe", "Health"),
-              ("Cáo phó", "Obituaries")]
-          nuoc_my = [("Tin nước Mỹ", "US"), ("Chính trị", "Politics"), ("New York", "NYRegion"),
-              ("California", "us/california"), ("Giáo dục", "Education"), ("Thể thao", "Sports"),
-              ("Kinh doanh", "Business"), ("Công nghệ", "Technology"), ("The Upshot", "Upshot"),
-              ("Tạp chí", "Magazine")]
- 
-          tong = {i.findtext("link"): i for f in ("US", "Politics") for i in doc(f)}
-          tong = sorted(tong.values(), key=ngay, reverse=True)[:12]
-          nhom = [("Tổng hợp", [("Tổng hợp nước Mỹ", tong)]),
-                  ("Thế giới", [(t, doc(f)[:6]) for t, f in the_gioi]),
-                  ("Nước Mỹ", [(t, doc(f)[:6]) for t, f in nuoc_my])]
- 
-          nav, than, so = [], [], 0
-          for ten_nhom, muc in nhom:
-              nav.append(f"<p><b>{ten_nhom}:</b> ")
-              than.append(f"<h2>{ten_nhom}</h2>")
-              for ten, items in muc:
-                  if not items:
+              ds = []
+              for i in goc.findall("./channel/item"):
+                  try:
+                      d = parsedate_to_datetime(i.findtext("pubDate"))
+                      if d.tzinfo is None:
+                          d = d.replace(tzinfo=timezone.utc)
+                  except Exception:
+                      d = datetime(2000, 1, 1, tzinfo=timezone.utc)
+                  ds.append({"td": sach(i.findtext("title")), "tt": sach(i.findtext("description")),
+                             "link": (i.findtext("link") or "").strip(), "ngay": d})
+              return ds
+
+          # Loc theo tu khoa trong tieu de va tom tat
+          TAI_SAN = [
+              ("Vàng", r"\bgold\b(?! (medal|coast))|bullion|goldpreis|\bgold-"),
+              ("Xăng dầu", r"\boil\b|crude|opec|gasoline|petrol|\böl|benzin|diesel|sprit"),
+              ("Ngoại tệ", r"\bcurrenc|\bforex\b|\bthe dollar\b|\beuro\b.*(dollar|kurs)|\byen\b|\byuan\b|währung|wechselkurs"),
+              ("Bất động sản", r"real estate|housing|mortgage|home prices|property market|immobilie|\bmieten?\b|wohnung"),
+              ("Chứng khoán và cổ phiếu", r"\bstocks?\b|\bshares\b|nasdaq|dow jones|s&p 500|wall street|aktie|\bdax\b|börse"),
+              ("Đầu tư", r"\binvest|\bfunds?\b|\bbonds?\b|\betf|anleger|geldanlage"),
+          ]
+          THU_TU = ["Thời sự", "Chính trị", "Kinh tế", "Kinh doanh", "Thị trường", "Tài chính"] + [t for t, _ in TAI_SAN]
+
+          N = "https://rss.nytimes.com/services/xml/rss/nyt/"
+          W = "https://feeds.content.dowjones.io/public/rss/"
+          B = "https://www.bild.de/feed/"
+          BAO = [
+              ("nyt", "The New York Times", "en", [
+                  ("Thời sự", N + "World.xml"), ("Thời sự", N + "US.xml"),
+                  ("Chính trị", N + "Politics.xml"), ("Kinh tế", N + "Economy.xml"),
+                  ("Kinh doanh", N + "Business.xml"), ("Tài chính", N + "Dealbook.xml"),
+                  ("Tài chính", N + "YourMoney.xml"), ("Kinh doanh", N + "EnergyEnvironment.xml"),
+                  ("Bất động sản", N + "RealEstate.xml")]),
+              ("wsj", "The Wall Street Journal", "en", [
+                  ("Thời sự", W + "RSSWorldNews"), ("Thời sự", W + "RSSUSnews"),
+                  ("Chính trị", W + "socialpoliticsfeed"), ("Kinh tế", W + "socialeconomyfeed"),
+                  ("Kinh doanh", W + "WSJcomUSBusiness"), ("Thị trường", W + "RSSMarketsMain"),
+                  ("Tài chính", W + "RSSPersonalFinance"), ("Bất động sản", W + "latestnewsrealestate")]),
+              ("bild", "Bild", "de", [
+                  ("Chính trị", B + "politik.xml"), ("Thời sự", B + "news.xml"),
+                  (None, B + "alles.xml")]),
+          ]
+
+          nav, than = [], []
+          for ma, ten, sl, nguon in BAO:
+              muc, da_co = {}, set()
+              for nhan, url in nguon:
+                  for tin in doc(url):
+                      if tin["link"] in da_co:
+                          continue
+                      chu = (tin["td"] + " " + tin["tt"]).lower()
+                      loai = next((t for t, mau in TAI_SAN if re.search(mau, chu)), nhan)
+                      if nhan is None:  # Bild tong hop: chi lay kinh te va chinh tri
+                          if "/geld/" in tin["link"]:
+                              loai = loai or "Kinh tế"
+                          elif "/politik/" in tin["link"]:
+                              loai = "Chính trị"
+                          else:
+                              continue
+                      elif ma == "bild" and "/sport/" in tin["link"]:
+                          continue
+                      da_co.add(tin["link"])
+                      muc.setdefault(loai, []).append(tin)
+              nav.append(f'<a class="{ma}" href="#{ma}">{ten}</a>')
+              than.append(f'<h2 class="{ma}" id="{ma}">{ten}</h2>')
+              if not muc:
+                  than.append("<p>Chưa lấy được tin từ báo này.</p>")
+              for loai in THU_TU:
+                  ds = sorted(muc.get(loai, []), key=lambda x: x["ngay"], reverse=True)[:6]
+                  if not ds:
                       continue
-                  so += 1
-                  nav.append(f'<a href="#m{so}">{ten}</a> ')
-                  than.append(f'<h3 id="m{so}">{ten}</h3>')
-                  for i in items:
-                      link = html.escape(i.findtext("link", ""))
-                      td = " ".join((i.findtext("title") or "").split())
-                      tt = " ".join((i.findtext("description") or "").split())
-                      dau, _, sau = vi(f"{td}\n{tt}".strip()).partition("\n")
-                      than.append(f'<article><a href="{link}">{html.escape(dau)}</a>'
-                                  f'<p>{html.escape(sau)}</p></article>')
-                  than.append('<a href="#top">Lên đầu trang</a>')
- 
-          now = datetime.now(timezone(timedelta(hours=7)))
-          dau_trang = ('<!doctype html><html lang="vi"><meta charset="utf-8">'
+                  than.append(f"<h3>{loai}</h3>")
+                  for x in ds:
+                      gio = x["ngay"].astimezone(VN).strftime("%H:%M %d/%m")
+                      than.append(f'<article><small>{gio}</small>'
+                                  f'<a href="{html.escape(x["link"])}" lang="{sl}">{html.escape(x["td"])}</a>'
+                                  f'<p>{html.escape(vi(x["tt"], sl))}</p></article>')
+              than.append('<a href="#top">Lên đầu trang</a>')
+
+          now = datetime.now(VN)
+          dau = ('<!doctype html><html lang="vi"><meta charset="utf-8">'
               '<meta name="viewport" content="width=device-width,initial-scale=1">'
-              '<meta name="robots" content="noindex"><title>Tin NYT</title>'
-              '<style>:root{color-scheme:light dark}body{max-width:36rem;margin:auto;'
-              'padding:1rem;font:18px/1.5 Georgia,serif}nav a{display:inline-block;margin:0 .6rem .4rem 0}'
-              'h2{border-bottom:3px solid;margin-top:3rem}article{margin:0 0 1.5rem}'
-              'article a{font-weight:bold}article p{margin:.25rem 0;opacity:.75}</style>'
-              f'<h1 id="top">Tin NYT</h1><p>Cập nhật {now:%H:%M %d/%m/%Y}</p>')
+              '<meta name="robots" content="noindex"><title>Điểm tin</title>'
+              '<style>:root{color-scheme:light dark}body{max-width:36rem;margin:auto;padding:1rem;'
+              'font:17px/1.45 system-ui,sans-serif}nav a{display:inline-block;margin:0 .4rem .4rem 0;'
+              'padding:.4rem .8rem;border-radius:8px;text-decoration:none}.nyt{background:#efefef;color:#222}'
+              '.wsj{background:#e6f1fb;color:#0c447c}.bild{background:#fcebeb;color:#791f1f}'
+              'h2{padding:.5rem .8rem;border-radius:8px;font-size:1.2rem;margin-top:2rem}'
+              'article{border:1px solid #8886;border-radius:10px;padding:.8rem;margin:.6rem 0}'
+              'article a{display:block;font-weight:600}article p{margin:.4rem 0 0;opacity:.75}'
+              'small{opacity:.65}</style>'
+              f'<h1 id="top">Điểm tin</h1><p>Cập nhật {now:%H:%M %d/%m/%Y} · mỗi 6 tiếng</p>')
           os.makedirs("site", exist_ok=True)
           with open("site/index.html", "w", encoding="utf-8") as f:
-              f.write(dau_trang + "<nav>" + "".join(nav) + "</nav>" + "".join(than))
-          print("So muc:", so, "- tin chua dich:", len(loi))
+              f.write(dau + "<nav>" + "".join(nav) + "</nav>" + "".join(than))
           EOF
           python3 build.py
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
       - uses: actions/deploy-pages@v4
- 
